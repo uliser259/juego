@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Lluvia de Estrellas</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://sad.adsgram.ai/js/sad.min.js"></script>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#10142b;color:#fff;font-family:system-ui,sans-serif}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#hud{position:fixed;top:12px;left:16px;right:16px;display:flex;justify-content:space-between;font-size:18px;pointer-events:none}
+#panel{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(16,20,43,.88);text-align:center;padding:24px}
+button{font:inherit;font-size:18px;padding:14px 24px;border:0;border-radius:12px;background:#ffcc33;color:#10142b;font-weight:700;min-width:220px}
+button.alt{background:#4ddb9a}
+a{color:#9db4ff;font-size:14px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><span id="score"></span><span id="lives"></span></div>
+<div id="panel">
+  <h1 id="title">Lluvia de Estrellas</h1>
+  <p id="msg">Desliza el dedo para atrapar estrellas.<br>Esquiva las rocas.</p>
+  <button id="play">Jugar</button>
+  <button id="revive" class="alt" hidden>Ver anuncio: +1 vida</button>
+  <a id="sponsor" hidden target="_blank" rel="noopener"></a>
+  <a href="privacidad.html">Privacidad</a>
+</div>
+<script src="config.js"></script>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); if (tg.isVersionAtLeast('7.7')) tg.disableVerticalSwipes(); }
+const $ = id => document.getElementById(id);
+const C = window.CONFIG, canvas = $('c'), ctx = canvas.getContext('2d');
+let W, H, items, x, score, lives, running = false, last = 0, spawn = 0, revived = false, best = 0;
+try { best = +localStorage.getItem('best') || 0; } catch (e) {}
+
+function resize() {
+  W = innerWidth; H = innerHeight;
+  const d = devicePixelRatio || 1;
+  canvas.width = W * d; canvas.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+  x = Math.min(x || W / 2, W);
+}
+addEventListener('resize', resize); resize();
+const move = e => { x = e.clientX; };
+canvas.addEventListener('pointerdown', move);
+canvas.addEventListener('pointermove', move);
+
+function hud() { $('score').textContent = 'Puntos: ' + score; $('lives').textContent = 'Vidas: ' + lives; }
+function start() {
+  items = []; score = 0; lives = 3; revived = false; resume();
+}
+function resume() {
+  items = []; running = true; $('panel').hidden = true; hud();
+  last = performance.now(); spawn = 0; requestAnimationFrame(loop);
+}
+function end() {
+  running = false;
+  best = Math.max(best, score);
+  try { localStorage.setItem('best', best); } catch (e) {}
+  $('title').textContent = 'Fin del juego';
+  $('msg').textContent = 'Puntos: ' + score + ' · Récord: ' + best;
+  $('play').textContent = 'Jugar otra vez';
+  $('revive').hidden = !(ads && !revived);
+  $('panel').hidden = false;
+}
+function loop(t) {
+  if (!running) return;
+  const dt = Math.min((t - last) / 1000, 0.05); last = t;
+  spawn -= dt;
+  if (spawn <= 0) {
+    items.push({ x: 20 + Math.random() * (W - 40), y: -20, rock: Math.random() < 0.25 });
+    spawn = Math.max(0.3, 0.8 - score * 0.01);
+  }
+  ctx.clearRect(0, 0, W, H);
+  const py = H - 70, speed = 220 + score * 6;
+  ctx.fillStyle = '#9db4ff'; ctx.fillRect(x - 40, py, 80, 16);
+  items = items.filter(i => {
+    i.y += speed * dt;
+    const hit = Math.abs(i.x - x) < 52 && i.y > py - 14 && i.y < py + 20;
+    if (hit) { if (i.rock) lives--; else score++; hud(); return false; }
+    if (i.y > H + 20) return false;
+    ctx.fillStyle = i.rock ? '#e0607e' : '#ffcc33';
+    ctx.beginPath(); ctx.arc(i.x, i.y, i.rock ? 16 : 12, 0, 7); ctx.fill();
+    return true;
+  });
+  if (lives <= 0) return end();
+  requestAnimationFrame(loop);
+}
+
+// Anuncio con premio: la vida solo se da si se ve completo.
+let ads = null;
+if (C.ADSGRAM_BLOCK_ID && window.Adsgram) {
+  ads = window.Adsgram.init({ blockId: C.ADSGRAM_BLOCK_ID, debug: C.ADS_DEBUG });
+}
+$('revive').onclick = () => {
+  $('revive').disabled = true;
+  ads.show()
+    .then(() => { revived = true; lives = 1; resume(); })
+    .catch(() => { $('msg').textContent = 'No hay anuncio disponible o lo cerraste antes.'; })
+    .finally(() => { $('revive').disabled = false; });
+};
+$('play').onclick = start;
+if (C.SPONSOR_TEXT && /^https:\/\//.test(C.SPONSOR_URL)) {
+  const s = $('sponsor');
+  s.textContent = 'Patrocinado: ' + C.SPONSOR_TEXT; s.href = C.SPONSOR_URL; s.hidden = false;
+}
+</script>
+</body>
+</html>
