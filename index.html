@@ -9,104 +9,250 @@
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#10142b;color:#fff;font-family:system-ui,sans-serif}
 canvas{display:block;width:100%;height:100%;touch-action:none}
-#hud{position:fixed;top:12px;left:16px;right:16px;display:flex;justify-content:space-between;font-size:18px;pointer-events:none}
-#panel{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(16,20,43,.88);text-align:center;padding:24px}
-button{font:inherit;font-size:18px;padding:14px 24px;border:0;border-radius:12px;background:#ffcc33;color:#10142b;font-weight:700;min-width:220px}
-button.alt{background:#4ddb9a}
+#hud{position:fixed;top:10px;left:14px;right:14px;display:flex;justify-content:space-between;align-items:center;font-size:16px}
+#pause{min-width:0;padding:6px 14px;font-size:16px}
+#panel{position:fixed;inset:0;overflow:auto;background:rgba(16,20,43,.92);text-align:center;padding:20px}
+#box{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+h1,h2,p{margin:4px}
+button{font:inherit;font-size:17px;padding:12px 20px;border:0;border-radius:12px;background:#ffcc33;color:#10142b;font-weight:700;min-width:240px}
+button.alt{background:#4ddb9a}button.sec{background:#2b325c;color:#fff}button:disabled{opacity:.45}
 a{color:#9db4ff;font-size:14px}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="hud"><span id="score"></span><span id="lives"></span></div>
-<div id="panel">
-  <h1 id="title">Lluvia de Estrellas</h1>
-  <p id="msg">Desliza el dedo para atrapar estrellas.<br>Esquiva las rocas.</p>
-  <button id="play">Jugar</button>
+<div id="hud" hidden><span id="info"></span><span id="lives"></span><button id="pause" class="sec">II</button></div>
+<div id="panel"><div id="box">
+  <div id="view"></div>
   <button id="revive" class="alt" hidden>Ver anuncio: +1 vida</button>
   <a id="sponsor" hidden target="_blank" rel="noopener"></a>
   <a href="privacidad.html">Privacidad</a>
-</div>
+</div></div>
 <script src="config.js"></script>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); if (tg.isVersionAtLeast('7.7')) tg.disableVerticalSwipes(); }
 const $ = id => document.getElementById(id);
 const C = window.CONFIG, canvas = $('c'), ctx = canvas.getContext('2d');
-let W, H, items, x, score, lives, running = false, last = 0, spawn = 0, revived = false, best = 0;
-try { best = +localStorage.getItem('best') || 0; } catch (e) {}
 
+// ---------- Progreso guardado en el dispositivo ----------
+const SKINS = [['Azul','#9db4ff',0],['Verde','#4ddb9a',60],['Rosa','#ff8ad0',150],['Oro','#ffd966',400]];
+const UPS = {ancho:['Nave más ancha',80], escudo:['Escudos más largos',100], iman:['Imán más fuerte',100]};
+let S = {best:0, stars:0, maxLevel:1, skin:0, owned:[0], ups:{ancho:0,escudo:0,iman:0}, sound:true, day:'', m:[]};
+try { Object.assign(S, JSON.parse(localStorage.getItem('lluvia2')) || {}); S.best = Math.max(S.best, +localStorage.getItem('best') || 0); } catch (e) {}
+const save = () => { try { localStorage.setItem('lluvia2', JSON.stringify(S)); } catch (e) {} };
+
+// ---------- Misiones diarias ----------
+const MISSIONS = [['estrellas','Atrapa 60 estrellas',60,30],['combo','Logra un combo de 15',15,40],['nivel','Llega al nivel 4',4,50]];
+function daily() {
+  const d = new Date().toDateString();
+  if (S.day !== d) { S.day = d; S.m = [0,0,0]; save(); }
+}
+function mission(i, value, add) {
+  const goal = MISSIONS[i][2];
+  if (S.m[i] >= goal) return;
+  S.m[i] = Math.min(goal, add ? S.m[i] + value : Math.max(S.m[i], value));
+  if (S.m[i] >= goal) { S.stars += MISSIONS[i][3]; toast('Misión cumplida +' + MISSIONS[i][3]); }
+}
+
+// ---------- Sonido ----------
+let audio;
+function beep(f, t = .08, type = 'sine') {
+  if (!S.sound) return;
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = type; o.frequency.value = f; g.gain.value = .06;
+    g.gain.exponentialRampToValueAtTime(.001, audio.currentTime + t);
+    o.connect(g); g.connect(audio.destination); o.start(); o.stop(audio.currentTime + t);
+  } catch (e) {}
+}
+
+// ---------- Estado de la partida ----------
+let W, H, x, items = [], sky = [], run, running = false, last = 0, raf = 0, note = '', noteT = 0;
+const toast = t => { note = t; noteT = 2; };
 function resize() {
   W = innerWidth; H = innerHeight;
   const d = devicePixelRatio || 1;
   canvas.width = W * d; canvas.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
   x = Math.min(x || W / 2, W);
+  sky = Array.from({length:60}, () => ({x:Math.random()*W, y:Math.random()*H, s:Math.random()*2+.5}));
+  draw();
 }
-addEventListener('resize', resize); resize();
-const move = e => { x = e.clientX; };
+const move = e => { if (running) x = e.clientX; };
 canvas.addEventListener('pointerdown', move);
 canvas.addEventListener('pointermove', move);
 
-function hud() { $('score').textContent = 'Puntos: ' + score; $('lives').textContent = 'Vidas: ' + lives; }
+const half = () => 40 + S.ups.ancho * 6;
+function hud() {
+  $('info').textContent = 'Nivel ' + run.level + ' · ' + run.score + ' pts' + (run.combo > 4 ? ' · x' + mult() : '');
+  $('lives').textContent = '♥'.repeat(Math.max(0, run.lives));
+}
+const mult = () => Math.min(5, 1 + Math.floor(run.combo / 5));
+
 function start() {
-  items = []; score = 0; lives = 3; revived = false; resume();
+  daily();
+  run = {level:1, score:0, caught:0, goal:12, lives:3, combo:0, shield:0, magnet:0, slow:0, spawn:0, revived:false};
+  items = []; toast('Desliza para atrapar estrellas. Esquiva las rocas.'); resume();
 }
 function resume() {
-  items = []; running = true; $('panel').hidden = true; hud();
-  last = performance.now(); spawn = 0; requestAnimationFrame(loop);
+  running = true; $('panel').hidden = true; $('hud').hidden = false; hud();
+  last = performance.now(); cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
 }
-function end() {
-  running = false;
-  best = Math.max(best, score);
-  try { localStorage.setItem('best', best); } catch (e) {}
-  $('title').textContent = 'Fin del juego';
-  $('msg').textContent = 'Puntos: ' + score + ' · Récord: ' + best;
-  $('play').textContent = 'Jugar otra vez';
-  $('revive').hidden = !(ads && !revived);
-  $('panel').hidden = false;
+function spawn() {
+  const r = Math.random(), rockRate = Math.min(.45, .18 + run.level * .03);
+  let type = 'star';
+  if (r < rockRate) type = 'rock';
+  else if (r < rockRate + .03) type = 'shield';
+  else if (r < rockRate + .06) type = 'magnet';
+  else if (r < rockRate + .09) type = 'slow';
+  else if (r < rockRate + .11 && run.lives < 3) type = 'heart';
+  items.push({type, x:24 + Math.random()*(W-48), y:-20, phase:Math.random()*6,
+    sway: type === 'rock' && run.level >= 3 ? 40 : 0});
+}
+function catchItem(i) {
+  if (i.type === 'rock') {
+    if (run.shield > 0) { run.shield = 0; beep(300); toast('El escudo te salvó'); }
+    else { run.lives--; run.combo = 0; beep(110, .25, 'sawtooth'); if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred('heavy'); }
+  } else if (i.type === 'star') {
+    run.caught++; run.combo++; run.score += mult(); S.stars++; beep(500 + Math.min(run.combo, 20)*30);
+    mission(0, 1, true); mission(1, run.combo);
+    if (run.caught >= run.goal) levelUp();
+  } else {
+    if (i.type === 'shield') { run.shield = 6 + S.ups.escudo*2; toast('Escudo'); }
+    if (i.type === 'magnet') { run.magnet = 6; toast('Imán'); }
+    if (i.type === 'slow') { run.slow = 5; toast('Cámara lenta'); }
+    if (i.type === 'heart') { run.lives = Math.min(3, run.lives + 1); toast('+1 vida'); }
+    beep(900, .15, 'triangle');
+  }
+  hud();
+}
+function levelUp() {
+  run.level++; run.caught = 0; run.goal += 4; S.stars += 10; items = [];
+  S.maxLevel = Math.max(S.maxLevel, run.level); mission(2, run.level); save();
+  toast('¡Nivel ' + run.level + '! +10' + (run.level === 3 ? ' · Las rocas ahora se mueven' : ''));
+  beep(1200, .3, 'triangle');
+}
+
+// ---------- Dibujo ----------
+function star(cx, cy, r, color) {
+  ctx.fillStyle = color; ctx.beginPath();
+  for (let k = 0; k < 10; k++) {
+    const a = k*Math.PI/5, d = k % 2 ? r*.45 : r;
+    ctx[k ? 'lineTo' : 'moveTo'](cx + d*Math.sin(a), cy - d*Math.cos(a));
+  }
+  ctx.fill();
+}
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#5a628f'; sky.forEach(p => ctx.fillRect(p.x, p.y, p.s, p.s));
+  items.forEach(i => {
+    if (i.type === 'star') return star(i.x, i.y, 14, '#ffcc33');
+    ctx.fillStyle = {rock:'#8d6e73', shield:'#4db8ff', magnet:'#c77dff', slow:'#4ddb9a', heart:'#ff5c7a'}[i.type];
+    ctx.beginPath(); ctx.arc(i.x, i.y, i.type === 'rock' ? 17 : 15, 0, 7); ctx.fill();
+    if (i.type === 'rock') { ctx.fillStyle = '#6b5257'; ctx.beginPath(); ctx.arc(i.x-5, i.y-4, 5, 0, 7); ctx.arc(i.x+6, i.y+5, 3, 0, 7); ctx.fill(); }
+    else { ctx.fillStyle = '#10142b'; ctx.font = 'bold 16px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText({shield:'E', magnet:'I', slow:'L', heart:'♥'}[i.type], i.x, i.y+1); }
+  });
+  if (!run) return;
+  const py = H - 80, w = half();
+  ctx.fillStyle = SKINS[S.skin][1];
+  ctx.beginPath(); ctx.moveTo(x-w, py); ctx.lineTo(x+w, py); ctx.lineTo(x+w*.6, py+20); ctx.lineTo(x-w*.6, py+20); ctx.fill();
+  if (run.shield > 0) { ctx.strokeStyle = '#4db8ff'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(x, py+10, w+10, Math.PI, 0); ctx.stroke(); }
+  if (noteT > 0) { ctx.fillStyle = '#fff'; ctx.font = '15px system-ui'; ctx.textAlign = 'center'; ctx.fillText(note, W/2, 64, W-20); }
+  ctx.fillStyle = '#2b325c'; ctx.fillRect(14, 46, W-28, 5);
+  ctx.fillStyle = '#ffcc33'; ctx.fillRect(14, 46, (W-28)*run.caught/run.goal, 5);
 }
 function loop(t) {
   if (!running) return;
-  const dt = Math.min((t - last) / 1000, 0.05); last = t;
-  spawn -= dt;
-  if (spawn <= 0) {
-    items.push({ x: 20 + Math.random() * (W - 40), y: -20, rock: Math.random() < 0.25 });
-    spawn = Math.max(0.3, 0.8 - score * 0.01);
+  const dt = Math.min((t - last)/1000, .05); last = t;
+  ['shield','magnet','slow'].forEach(k => run[k] = Math.max(0, run[k]-dt)); noteT -= dt;
+  run.spawn -= dt;
+  if (run.spawn <= 0) { spawn(); run.spawn = Math.max(.28, .75 - run.level*.05); }
+  const py = H - 80, speed = (210 + run.level*28) * (run.slow > 0 ? .5 : 1);
+  sky.forEach(p => { p.y += p.s*20*dt; if (p.y > H) p.y = 0; });
+  for (const i of items.slice()) {
+    i.y += speed*dt; i.phase += dt*3; i.x += Math.sin(i.phase)*i.sway*dt;
+    if (run.magnet > 0 && i.type === 'star' && i.y > H*.4) i.x += Math.sign(x - i.x)*(160 + S.ups.iman*70)*dt;
+    const hit = Math.abs(i.x - x) < half()+12 && i.y > py-14 && i.y < py+22;
+    if (hit || i.y > H+20) {
+      const k = items.indexOf(i); if (k < 0) continue;
+      items.splice(k, 1);
+      if (hit) catchItem(i); else if (i.type === 'star') { run.combo = 0; hud(); }
+    }
+    if (run.lives <= 0) return end();
   }
-  ctx.clearRect(0, 0, W, H);
-  const py = H - 70, speed = 220 + score * 6;
-  ctx.fillStyle = '#9db4ff'; ctx.fillRect(x - 40, py, 80, 16);
-  items = items.filter(i => {
-    i.y += speed * dt;
-    const hit = Math.abs(i.x - x) < 52 && i.y > py - 14 && i.y < py + 20;
-    if (hit) { if (i.rock) lives--; else score++; hud(); return false; }
-    if (i.y > H + 20) return false;
-    ctx.fillStyle = i.rock ? '#e0607e' : '#ffcc33';
-    ctx.beginPath(); ctx.arc(i.x, i.y, i.rock ? 16 : 12, 0, 7); ctx.fill();
-    return true;
-  });
-  if (lives <= 0) return end();
-  requestAnimationFrame(loop);
+  draw(); raf = requestAnimationFrame(loop);
 }
 
-// Anuncio con premio: la vida solo se da si se ve completo.
-let ads = null;
-if (C.ADSGRAM_BLOCK_ID && window.Adsgram) {
-  ads = window.Adsgram.init({ blockId: C.ADSGRAM_BLOCK_ID, debug: C.ADS_DEBUG });
+// ---------- Pantallas ----------
+function view(html, buttons) {
+  running = false; $('panel').hidden = false; $('revive').hidden = true;
+  $('view').innerHTML = '<div style="display:flex;flex-direction:column;align-items:center;gap:10px">' + html + '</div>';
+  const box = $('view').firstChild;
+  buttons.forEach(([label, fn, cls, off]) => {
+    const b = document.createElement('button');
+    b.textContent = label; b.className = cls || ''; b.disabled = !!off; b.onclick = fn; box.appendChild(b);
+  });
 }
+function home() {
+  daily(); $('hud').hidden = true; run = null; items = []; draw();
+  view('<h1>Lluvia de Estrellas</h1><p>★ ' + S.stars + ' · Récord ' + S.best + ' · Nivel máximo ' + S.maxLevel + '</p>',
+    [['Jugar', start], ['Misiones de hoy', missions, 'sec'], ['Tienda', shop, 'sec'], ['Cómo jugar', help, 'sec'],
+     ['Sonido: ' + (S.sound ? 'sí' : 'no'), () => { S.sound = !S.sound; save(); home(); }, 'sec']]);
+}
+function missions() {
+  view('<h2>Misiones de hoy</h2>' + MISSIONS.map((m,i) => '<p>' + (S.m[i] >= m[2] ? '✅ ' : '') + m[1] + ' (' + S.m[i] + '/' + m[2] + ') · ★' + m[3] + '</p>').join(''),
+    [['Volver', home, 'sec']]);
+}
+function shop() {
+  const skins = SKINS.map(([name,,price], i) => {
+    const has = S.owned.includes(i);
+    return [name + (S.skin === i ? ' (en uso)' : has ? ' (usar)' : ' · ★' + price), () => {
+      if (!has) { S.stars -= price; S.owned.push(i); }
+      S.skin = i; save(); shop();
+    }, 'sec', !has && S.stars < price];
+  });
+  const ups = Object.entries(UPS).map(([k,[name,base]]) => {
+    const lv = S.ups[k], price = base*(lv+1);
+    return [name + ' ' + lv + '/3' + (lv < 3 ? ' · ★' + price : ''), () => { S.stars -= price; S.ups[k]++; save(); shop(); }, '', lv >= 3 || S.stars < price];
+  });
+  view('<h2>Tienda</h2><p>Tienes ★ ' + S.stars + '</p>', [...ups, ...skins, ['Volver', home, 'sec']]);
+}
+function help() {
+  view('<h2>Cómo jugar</h2><p>★ Atrápalas seguidas para multiplicar puntos.</p><p>Las rocas quitan una vida.</p><p>E: escudo · I: imán · L: cámara lenta · ♥: vida</p><p>Completa la barra amarilla para subir de nivel.</p>',
+    [['Volver', home, 'sec']]);
+}
+function end() {
+  running = false; const record = run.score > S.best;
+  S.best = Math.max(S.best, run.score); save(); draw();
+  view('<h2>' + (record ? '¡Nuevo récord!' : 'Fin del juego') + '</h2><p>' + run.score + ' puntos · Nivel ' + run.level + '</p><p>Récord: ' + S.best + '</p>',
+    [['Jugar otra vez', start], ['Compartir récord', share, 'sec'], ['Menú', home, 'sec']]);
+  $('revive').hidden = !(ads && !run.revived);
+}
+function share() {
+  const text = 'Hice ' + run.score + ' puntos en Lluvia de Estrellas. ¿Me superas?';
+  const url = 'https://t.me/share/url?url=' + encodeURIComponent(location.href.split('#')[0]) + '&text=' + encodeURIComponent(text);
+  if (tg && tg.openTelegramLink) tg.openTelegramLink(url); else open(url);
+}
+$('pause').onclick = () => { if (running) view('<h2>Pausa</h2>', [['Continuar', resume], ['Menú', home, 'sec']]); };
+document.addEventListener('visibilitychange', () => { if (document.hidden && running) $('pause').onclick(); });
+
+// Anuncio opcional con premio: la vida solo se da si se ve completo.
+let ads = null;
+if (C.ADSGRAM_BLOCK_ID && window.Adsgram) ads = window.Adsgram.init({ blockId: C.ADSGRAM_BLOCK_ID, debug: C.ADS_DEBUG });
 $('revive').onclick = () => {
   $('revive').disabled = true;
   ads.show()
-    .then(() => { revived = true; lives = 1; resume(); })
-    .catch(() => { $('msg').textContent = 'No hay anuncio disponible o lo cerraste antes.'; })
+    .then(() => { run.revived = true; run.lives = 1; items = []; resume(); })
+    .catch(() => { toast(''); $('view').insertAdjacentHTML('beforeend', '<p>Anuncio no disponible o cerrado antes de terminar.</p>'); })
     .finally(() => { $('revive').disabled = false; });
 };
-$('play').onclick = start;
 if (C.SPONSOR_TEXT && /^https:\/\//.test(C.SPONSOR_URL)) {
-  const s = $('sponsor');
-  s.textContent = 'Patrocinado: ' + C.SPONSOR_TEXT; s.href = C.SPONSOR_URL; s.hidden = false;
+  const s = $('sponsor'); s.textContent = 'Patrocinado: ' + C.SPONSOR_TEXT; s.href = C.SPONSOR_URL; s.hidden = false;
 }
+addEventListener('resize', resize); resize(); home();
 </script>
 </body>
 </html>
